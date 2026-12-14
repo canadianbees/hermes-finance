@@ -1,0 +1,60 @@
+# hermes-finance on a home server. First-run steps are in docker/README.md.
+#
+#   docker compose build
+#   docker compose --profile setup up finance-setup     # once: enroll the built-in login (see docker/README.md)
+#   docker compose up -d finance                        # the dashboard
+#   docker compose --profile sync up -d finance-sync    # optional: a daily `finance sync --scheduled`
+
+name: hermes-finance
+
+x-common: &common
+  build: .
+  image: hermes-finance:local
+  volumes:
+    - finance-data:/data        # finance.db: the whole ledger. Back this volume up.
+    - finance-config:/config    # secrets.env: bank keys and tokens, 0600
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  finance:
+    <<: *common
+    container_name: hermes-finance
+    restart: unless-stopped
+    command: ["finance", "serve", "--host", "0.0.0.0", "--port", "8765"]
+    ports:
+      # Published on the server's LAN address so your reverse proxy can reach it. To expose it only to a proxy on the
+      # same machine, write "127.0.0.1:8765:8765" instead.
+      - "8765:8765"
+    environment:
+      # Your public https URL(s), comma-separated, when the dashboard is reached through a reverse proxy.
+      FINANCE_PUBLIC_URLS: ${FINANCE_PUBLIC_URLS:-}
+
+  # One-time setup. The built-in login can only be enrolled by a request that arrives on the server's own loopback, so
+  # this runs on the host network, bound to 127.0.0.1, and you reach it through an SSH tunnel. Stop `finance` first:
+  # both use port 8765.
+  finance-setup:
+    <<: *common
+    container_name: hermes-finance-setup
+    profiles: ["setup"]
+    network_mode: host
+    command: ["finance", "serve", "--host", "127.0.0.1", "--port", "8765"]
+    healthcheck:
+      disable: true
+
+  # Nothing in the app runs on a schedule by itself (Hermes's jobs normally do this). This is the plain alternative:
+  # one sync a day, from the time the container started.
+  finance-sync:
+    <<: *common
+    container_name: hermes-finance-sync
+    profiles: ["sync"]
+    restart: unless-stopped
+    command: ["sh", "-c", "while true; do finance sync --scheduled; sleep 86400; done"]
+    healthcheck:
+      disable: true
+
+volumes:
+  finance-data:
+  finance-config:
